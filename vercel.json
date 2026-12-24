@@ -21,6 +21,36 @@
       }
     },
     {
+      "source": "/login",
+      "destination": {
+        "service": "client"
+      }
+    },
+    {
+      "source": "/signup",
+      "destination": {
+        "service": "client"
+      }
+    },
+    {
+      "source": "/dashboard",
+      "destination": {
+        "service": "client"
+      }
+    },
+    {
+      "source": "/onboarding",
+      "destination": {
+        "service": "client"
+      }
+    },
+    {
+      "source": "/service/(.*)",
+      "destination": {
+        "service": "client"
+      }
+    },
+    {
       "source": "/(.*)",
       "destination": {
         "service": "client"
