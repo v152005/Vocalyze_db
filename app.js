@@ -19,6 +19,13 @@ app.use("/api/services", serviceRoutes);
 app.use("/api/applications", applicationRoutes);
 app.use("/api/ai", aiRoutes);
 
+app.get("/api", (req, res) => {
+  res.status(200).json({
+    name: "Vocalyze API",
+    status: "running"
+  });
+});
+
 app.use("/api", (req, res) => {
   res.status(404).json({ error: "API endpoint not found." });
 });

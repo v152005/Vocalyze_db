@@ -16,6 +16,9 @@ try {
     user: process.env.DB_USER || "root",
     password: process.env.DB_PASSWORD || "",
     database: process.env.DB_NAME || "dbms_project",
+    ssl: process.env.DB_SSL === "true"
+      ? { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== "false" }
+      : undefined,
     waitForConnections: true,
     connectionLimit: 10,
     queueLimit: 0,
