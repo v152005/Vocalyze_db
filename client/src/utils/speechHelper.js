@@ -45,7 +45,7 @@ export const speakText = (text, lang = "en", onEnd = null) => {
   const utterance = new SpeechSynthesisUtterance(text);
   const locale = getLocaleForLang(lang);
   utterance.lang = locale;
-  utterance.rate = 1.05; // Natural conversational pace
+  utterance.rate = 1.5; // Fast, readable conversational pace
   utterance.pitch = 1.0;
 
   // Try to find a voice matching the language/country
@@ -90,7 +90,7 @@ export const speakText = (text, lang = "en", onEnd = null) => {
 
   // Watchdog timer calculated from text length so speech never hangs the app (capped at 9s)
   const wordCount = text.split(/\s+/).length;
-  const maxExpectedMs = Math.min(9000, Math.max(2500, Math.ceil(wordCount * 320) + 1200));
+  const maxExpectedMs = Math.min(6500, Math.max(1800, Math.ceil(wordCount * 220) + 700));
   watchdogTimer = setTimeout(() => {
     if (!hasEnded) {
       console.warn("Speech synthesis watchdog triggered completion.");

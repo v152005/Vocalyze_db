@@ -72,9 +72,27 @@ const classifyIntent = async (req, res) => {
   }
 };
 
+const transcribeAudio = async (req, res) => {
+  try {
+    const { audio, mimeType = "audio/webm", language = "en" } = req.body;
+    if (!audio) {
+      return res.status(400).json({ error: "audio field is required." });
+    }
+    if (typeof audio !== "string" || audio.length > 12 * 1024 * 1024) {
+      return res.status(400).json({ error: "Invalid audio payload." });
+    }
+    const transcript = await geminiService.transcribeAudio(audio, mimeType, language);
+    return res.status(200).json({ transcript });
+  } catch (error) {
+    console.error("AI Transcribe Controller Error:", error);
+    return res.status(500).json({ error: error.message });
+  }
+};
+
 module.exports = {
   explain,
   parse,
   parseDocument,
   classifyIntent,
+  transcribeAudio,
 };

@@ -10,6 +10,13 @@ export default function VoiceInput({ onTranscript, lang = "en", promptText = "" 
   const [isListening, setIsListening] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState("");
   const recognitionRef = useRef(null);
+  const accumulatedTranscriptRef = useRef("");
+  const silenceTimerRef = useRef(null);
+  const onTranscriptRef = useRef(onTranscript);
+
+  useEffect(() => {
+    onTranscriptRef.current = onTranscript;
+  }, [onTranscript]);
 
   // Check browser compatibility
   const SpeechRecognition = typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
@@ -33,9 +40,10 @@ export default function VoiceInput({ onTranscript, lang = "en", promptText = "" 
     }
 
     const rec = new SpeechRecognition();
-    rec.continuous = false; // Stop listening when user stops talking
+    rec.continuous = true;
     rec.interimResults = true; // Show results in real-time
     rec.lang = currentLocale;
+    accumulatedTranscriptRef.current = "";
 
     rec.onstart = () => {
       setIsListening(true);
@@ -60,24 +68,37 @@ export default function VoiceInput({ onTranscript, lang = "en", promptText = "" 
     };
 
     rec.onresult = (event) => {
-      let finalStr = "";
       let interimStr = "";
 
       for (let i = event.resultIndex; i < event.results.length; ++i) {
         if (event.results[i].isFinal) {
-          finalStr += event.results[i][0].transcript;
+          accumulatedTranscriptRef.current =
+            `${accumulatedTranscriptRef.current} ${event.results[i][0].transcript}`
+              .replace(/\s+/g, " ")
+              .trim();
         } else {
-          interimStr += event.results[i][0].transcript;
+          interimStr += event.results[i][0].transcript + " ";
         }
       }
 
-      if (interimStr) {
-        setInterimTranscript(interimStr);
+      const activeText =
+        `${accumulatedTranscriptRef.current} ${interimStr}`.replace(/\s+/g, " ").trim();
+      if (activeText) {
+        setInterimTranscript(activeText);
       }
 
-      if (finalStr) {
-        setInterimTranscript("");
-        onTranscript(finalStr);
+      if (silenceTimerRef.current) {
+        clearTimeout(silenceTimerRef.current);
+      }
+
+      if (activeText) {
+        silenceTimerRef.current = setTimeout(() => {
+          setInterimTranscript("");
+          onTranscriptRef.current(activeText);
+          try {
+            rec.abort();
+          } catch (err) {}
+        }, 1200);
       }
     };
 
@@ -85,11 +106,14 @@ export default function VoiceInput({ onTranscript, lang = "en", promptText = "" 
 
     // Cleanup synthesis and recognition on unmount
     return () => {
+      if (silenceTimerRef.current) {
+        clearTimeout(silenceTimerRef.current);
+      }
       if (recognitionRef.current) {
         recognitionRef.current.abort();
       }
     };
-  }, [currentLocale, onTranscript, SpeechRecognition]);
+  }, [currentLocale, SpeechRecognition]);
 
   const toggleListening = () => {
     if (!recognitionRef.current) return;
@@ -98,6 +122,8 @@ export default function VoiceInput({ onTranscript, lang = "en", promptText = "" 
       recognitionRef.current.stop();
     } else {
       try {
+        accumulatedTranscriptRef.current = "";
+        setInterimTranscript("");
         recognitionRef.current.start();
       } catch (err) {
         console.error("Failed to start speech recognition:", err);

@@ -50,6 +50,8 @@ export default function DashboardVoiceAssistant({
   const silenceTimerRef = useRef(null);
   const activeModeRef = useRef("idle");
   const activeCallbackRef = useRef(null);
+  const recognitionStartingRef = useRef(false);
+  const accumulatedTranscriptRef = useRef("");
 
   const pendingServiceRef = useRef(null);
   const servicesRef = useRef(services);
@@ -155,6 +157,7 @@ export default function DashboardVoiceAssistant({
   const stopListening = useCallback(() => {
     activeModeRef.current = "idle";
     activeCallbackRef.current = null;
+    recognitionStartingRef.current = false;
     if (restartTimerRef.current) {
       clearTimeout(restartTimerRef.current);
       restartTimerRef.current = null;
@@ -194,6 +197,7 @@ export default function DashboardVoiceAssistant({
 
     activeModeRef.current = modeToSet;
     activeCallbackRef.current = onResultCallback;
+    accumulatedTranscriptRef.current = "";
     setVoiceMode(modeToSet);
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -204,6 +208,7 @@ export default function DashboardVoiceAssistant({
 
     rec.onstart = () => {
       if (!isMountedRef.current) return;
+      recognitionStartingRef.current = false;
       setIsMicActive(true);
       setMicPermissionDenied(false);
     };
@@ -219,50 +224,51 @@ export default function DashboardVoiceAssistant({
         return; // Do NOT loop infinitely on permission denied!
       }
 
-      // If unexpected error occurs while still waiting for user speech, auto retry once
-      if (activeModeRef.current === modeToSet) {
-        restartTimerRef.current = setTimeout(() => {
-          if (activeModeRef.current === modeToSet && isMountedRef.current) {
-            try {
-              rec.start();
-            } catch (err) {}
-          }
-        }, 400);
-      }
+      // Keep the UI ON while Chrome recovers from no-speech/audio-capture errors.
+      setIsMicActive(activeModeRef.current === modeToSet);
     };
 
     rec.onend = () => {
       if (!isMountedRef.current) return;
-      setIsMicActive(false);
+      recognitionStartingRef.current = false;
 
-      // Auto restart if mode is still active and no permission denial
+      // Do not blink "Listening" off while a listening session is still active.
       if (activeModeRef.current === modeToSet) {
+        setIsMicActive(true);
+        if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
+        recognitionStartingRef.current = true;
         restartTimerRef.current = setTimeout(() => {
+          recognitionStartingRef.current = false;
           if (activeModeRef.current === modeToSet && isMountedRef.current) {
             try {
               rec.start();
             } catch (err) {}
           }
-        }, 350);
+        }, 500);
+      } else if (activeModeRef.current !== "processing") {
+        setIsMicActive(false);
       }
     };
 
     rec.onresult = (event) => {
       if (!isMountedRef.current || activeModeRef.current !== modeToSet) return;
 
-      let finalStr = "";
       let interimStr = "";
+      let hasFinal = false;
 
-      for (let i = 0; i < event.results.length; ++i) {
+      for (let i = event.resultIndex; i < event.results.length; ++i) {
         const text = event.results[i][0].transcript;
         if (event.results[i].isFinal) {
-          finalStr += text + " ";
+          hasFinal = true;
+          accumulatedTranscriptRef.current =
+            `${accumulatedTranscriptRef.current} ${text}`.replace(/\s+/g, " ").trim();
         } else {
-          interimStr += text;
+          interimStr += text + " ";
         }
       }
 
-      const activeText = (finalStr + interimStr).replace(/\s+/g, " ").trim();
+      const activeText =
+        `${accumulatedTranscriptRef.current} ${interimStr}`.replace(/\s+/g, " ").trim();
       if (activeText) {
         setLiveTranscript(activeText);
         setUserSaidText(activeText);
@@ -277,15 +283,15 @@ export default function DashboardVoiceAssistant({
         silenceTimerRef.current = null;
       }
 
-      if (activeText.length > 0) {
+      if (hasFinal && activeText.length > 0) {
         const isConfirmMode = modeToSet.includes("confirmation");
 
-        let debounceDelay = 1400; // Default silence debounce
+        let debounceDelay = 420; // Fast natural-speech silence debounce
         if (isConfirmMode) {
           if (isConfirmationAffirmative(activeText) || isConfirmationNegative(activeText)) {
-            debounceDelay = 120;
+            debounceDelay = 30;
           } else {
-            debounceDelay = 400;
+            debounceDelay = 180;
           }
         } else {
           const lower = activeText.toLowerCase();
@@ -330,6 +336,7 @@ export default function DashboardVoiceAssistant({
 
     recognitionRef.current = rec;
     try {
+      recognitionStartingRef.current = true;
       rec.start();
     } catch (err) {
       console.warn("[DashboardVoice] SpeechRecognition start warning:", err);
@@ -512,34 +519,7 @@ export default function DashboardVoiceAssistant({
       return;
     }
 
-    // 5. Gemini AI Natural Language Fallback
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/ai/classify-intent`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(tokenRef.current ? { Authorization: `Bearer ${tokenRef.current}` } : {})
-        },
-        body: JSON.stringify({
-          transcript,
-          language: curLang,
-          services: allServices.map(s => ({ id: s.id, name: s.name, description: s.description }))
-        })
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        if (data.matchedServiceId) {
-          const s = allServices.find(x => x.id === data.matchedServiceId) || { id: data.matchedServiceId, name: data.matchedServiceId };
-          askForConfirmationRef.current(s, transcript);
-          return;
-        }
-      }
-    } catch (e) {
-      console.warn("[DashboardVoice] Gemini intent error:", e);
-    }
-
-    // 6. Unrecognized -> Ask clearly and resume listening
+    // 5. Unrecognized -> Ask clearly and resume listening
     const notUnderstood = curLang === "kn"
       ? "ಸೇವೆ ಗುರುತಿಸಲಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಆದಾಯ ಪ್ರಮಾಣಪತ್ರ, ಪಿಂಚಣಿ ಪ್ರಮಾಣಪತ್ರ ಅಥವಾ ವಿಕಲಾಂಗತಾ ಪ್ರಮಾಣಪತ್ರ ಎಂದು ಹೇಳಿ."
       : (curLang === "hi"
@@ -631,6 +611,24 @@ export default function DashboardVoiceAssistant({
   // Initial Load: Play Greeting & Enable Listening (matching ServiceForm.jsx)
   useEffect(() => {
     isMountedRef.current = true;
+
+    // Request microphone permission once when the dashboard opens after login.
+    // The stream is stopped immediately; Web Speech Recognition owns listening afterward.
+    if (navigator.mediaDevices?.getUserMedia) {
+      navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
+        }
+      }).then((stream) => {
+        stream.getTracks().forEach(track => track.stop());
+      }).catch((error) => {
+        console.warn("[DashboardVoice] Microphone permission notice:", error.name);
+        setMicPermissionDenied(true);
+      });
+    }
+
     const timer = setTimeout(() => {
       if (askGreetingRef.current) {
         askGreetingRef.current();

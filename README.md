@@ -180,7 +180,7 @@ DB_PASSWORD=your_mysql_root_password
 DB_NAME=dbms_project
 
 # ---- Server ----
-PORT=5000
+PORT=5001
 NODE_ENV=development
 
 # ---- JWT (use a strong random secret) ----
@@ -202,7 +202,7 @@ npm install
 # Start the development server (with hot reload)
 npm run dev
 ```
-*Backend will run on `http://localhost:5000`.*
+*Backend will run on `http://localhost:5001`.*
 
 ---
 

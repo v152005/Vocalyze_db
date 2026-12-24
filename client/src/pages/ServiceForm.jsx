@@ -50,6 +50,9 @@ export default function ServiceForm() {
   const silenceTimerRef = useRef(null);
   const activeModeRef = useRef("idle");
   const activeCallbackRef = useRef(null);
+  const recognitionStartingRef = useRef(false);
+  const accumulatedTranscriptRef = useRef("");
+  const isSubmittingRef = useRef(false);
 
   const currentFieldIndexRef = useRef(0);
   const answersRef = useRef({});
@@ -164,10 +167,19 @@ export default function ServiceForm() {
 
   const t = translations[lang] || translations.en;
 
+  const cleanSpokenValue = (value = "") =>
+    String(value)
+      .replace(/[\r\n]+/g, " ")
+      .replace(/\s+[.,!?;:]+(?:\s*$)/, "")
+      .replace(/^[.,!?;:\s]+|[.,!?;:\s]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
   // Complete recognition shutdown
   const stopListening = useCallback(() => {
     activeModeRef.current = "idle";
     activeCallbackRef.current = null;
+    recognitionStartingRef.current = false;
     if (restartTimerRef.current) {
       clearTimeout(restartTimerRef.current);
       restartTimerRef.current = null;
@@ -200,6 +212,7 @@ export default function ServiceForm() {
 
     activeModeRef.current = modeToSet;
     activeCallbackRef.current = onResultCallback;
+    accumulatedTranscriptRef.current = "";
     setVoiceMode(modeToSet);
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -210,59 +223,66 @@ export default function ServiceForm() {
 
     rec.onstart = () => {
       if (!isMountedRef.current) return;
+      recognitionStartingRef.current = false;
       setIsMicActive(true);
     };
 
     rec.onerror = (e) => {
       if (!isMountedRef.current) return;
       console.warn("Recognition notice:", e.error);
-      // If error occurs and we are still in listening mode, auto-retry
-      if (activeModeRef.current === modeToSet) {
-        restartTimerRef.current = setTimeout(() => {
-          if (activeModeRef.current === modeToSet && isMountedRef.current) {
-            try {
-              rec.start();
-            } catch (err) {}
-          }
-        }, 300);
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        setIsMicActive(false);
+        activeModeRef.current = "idle";
+        setLiveTranscript("");
+        setUserSaidText("");
+        return;
       }
+      setIsMicActive(activeModeRef.current === modeToSet);
     };
 
     rec.onend = () => {
       if (!isMountedRef.current) return;
-      setIsMicActive(false);
-      // If recognition stopped unexpectedly while we are still waiting for user speech, auto restart!
+      recognitionStartingRef.current = false;
       if (activeModeRef.current === modeToSet) {
+        setIsMicActive(true);
+        if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
         restartTimerRef.current = setTimeout(() => {
+          recognitionStartingRef.current = false;
           if (activeModeRef.current === modeToSet && isMountedRef.current) {
             try {
               rec.start();
             } catch (err) {}
           }
-        }, 300);
+        }, modeToSet.includes("confirmation") || modeToSet.includes("submission") ? 150 : 350);
+      } else if (activeModeRef.current !== "processing") {
+        setIsMicActive(false);
       }
     };
 
     rec.onresult = (event) => {
       if (!isMountedRef.current || activeModeRef.current !== modeToSet) return;
 
-      let finalStr = "";
       let interimStr = "";
+      let hasFinal = false;
 
-      for (let i = 0; i < event.results.length; ++i) {
+      for (let i = event.resultIndex; i < event.results.length; ++i) {
         const text = event.results[i][0].transcript;
         if (event.results[i].isFinal) {
-          finalStr += text + " ";
+          hasFinal = true;
+          accumulatedTranscriptRef.current =
+            `${accumulatedTranscriptRef.current} ${text}`.replace(/\s+/g, " ").trim();
         } else {
-          interimStr += text;
+          interimStr += text + " ";
         }
       }
 
-      const activeText = (finalStr + interimStr).replace(/\s+/g, " ").trim();
+      const activeText =
+        `${accumulatedTranscriptRef.current} ${interimStr}`.replace(/\s+/g, " ").trim();
+      const cleanedText = cleanSpokenValue(activeText);
       if (activeText) {
-        setLiveTranscript(activeText);
-        setUserSaidText(activeText);
-        setCurrentValue(activeText);
+        setLiveTranscript(cleanedText);
+        setUserSaidText(cleanedText);
+        setCurrentValue(cleanedText);
       }
 
       // Clear any pending silence timer on new speech input
@@ -271,22 +291,26 @@ export default function ServiceForm() {
         silenceTimerRef.current = null;
       }
 
-      if (activeText.length > 0) {
+      const immediateConfirmation =
+        (modeToSet.includes("confirmation") || modeToSet.includes("submission")) &&
+        (isConfirmationAffirmative(cleanedText) || isConfirmationNegative(cleanedText));
+
+      if ((hasFinal || immediateConfirmation) && cleanedText.length > 0) {
         const isConfirmMode = modeToSet.includes("confirmation") || modeToSet.includes("submission");
         
-        let debounceDelay = 1500; // Default for long spoken answers
+        let debounceDelay = 450; // Brief natural-speech completion wait
         if (isConfirmMode) {
           // If unambiguous affirmative or negative detected, trigger ultra-fast
           if (isConfirmationAffirmative(activeText) || isConfirmationNegative(activeText)) {
-            debounceDelay = 100;
+            debounceDelay = immediateConfirmation ? 10 : 80;
           } else {
-            debounceDelay = 400;
+            debounceDelay = 150;
           }
         } else {
           // Fast path for short single-word answers like Yes, No, Male, Female
           const lower = activeText.toLowerCase();
           if (["yes", "no", "male", "female", "haan", "nahi", "haudu", "illa"].includes(lower)) {
-            debounceDelay = 300;
+            debounceDelay = 150;
           }
         }
 
@@ -304,7 +328,7 @@ export default function ServiceForm() {
           setIsMicActive(false);
 
           if (callbackToRun) {
-            callbackToRun(activeText);
+            callbackToRun(cleanedText);
           }
         }, debounceDelay);
       }
@@ -312,6 +336,7 @@ export default function ServiceForm() {
 
     recognitionRef.current = rec;
     try {
+      recognitionStartingRef.current = true;
       rec.start();
     } catch (err) {
       console.error("Failed to start speech recognition:", err);
@@ -433,16 +458,17 @@ export default function ServiceForm() {
     cancelSpeech();
     stopListening();
 
-    setPendingAnswer(parsedVal);
-    pendingAnswerRef.current = parsedVal;
-    setCurrentValue(parsedVal);
-    setUserSaidText(parsedVal);
+    const cleanVal = cleanSpokenValue(parsedVal);
+    setPendingAnswer(cleanVal);
+    pendingAnswerRef.current = cleanVal;
+    setCurrentValue(cleanVal);
+    setUserSaidText(cleanVal);
 
     const curLang = langRef.current;
     const confirmPhrases = {
-      en: `You said: ${parsedVal}. Correct? Say 'Yes' or 'No'.`,
-      hi: `${parsedVal}। सही है? 'हाँ' या 'नहीं' कहें।`,
-      kn: `${parsedVal}। ಸರಿಯೇ? 'ಹೌದು' ಅಥವಾ 'ಇಲ್ಲ' ಎಂದು ಹೇಳಿ.`
+      en: `You said ${cleanVal}. Correct? Yes or No?`,
+      hi: `${cleanVal}। सही है? हाँ या नहीं?`,
+      kn: `${cleanVal}। ಸರಿಯೇ? ಹೌದು ಅಥವಾ ಇಲ್ಲ?`
     };
 
     const confirmMsg = confirmPhrases[curLang] || confirmPhrases.en;
@@ -466,15 +492,16 @@ export default function ServiceForm() {
     const curQ = questionsRef.current[curIdx];
     if (!curQ) return;
 
-    setLiveTranscript(transcript);
-    setUserSaidText(transcript);
-    setPendingAnswer(transcript);
-    pendingAnswerRef.current = transcript;
+    const spokenText = cleanSpokenValue(transcript);
+    setLiveTranscript(spokenText);
+    setUserSaidText(spokenText);
+    setPendingAnswer(spokenText);
+    pendingAnswerRef.current = spokenText;
 
     const curLang = langRef.current;
     const curToken = tokenRef.current;
     const qLabel = curQ.label[curLang] || curQ.label.en || curQ.label;
-    const cleanLower = transcript.toLowerCase().trim();
+    const cleanLower = spokenText.toLowerCase();
 
     // Instant local normalization for common questions (0ms network delay)
     if (curQ.id === "gender") {
@@ -488,12 +515,12 @@ export default function ServiceForm() {
       }
     }
 
-    if (curQ.id === "ppoNumber" || isConfirmationAffirmative(transcript) || isConfirmationNegative(transcript)) {
-      if (isConfirmationAffirmative(transcript)) {
+    if (curQ.id === "ppoNumber" || isConfirmationAffirmative(spokenText) || isConfirmationNegative(spokenText)) {
+      if (isConfirmationAffirmative(spokenText)) {
         askForConfirmationRef.current("Yes");
         return;
       }
-      if (isConfirmationNegative(transcript)) {
+      if (isConfirmationNegative(spokenText)) {
         askForConfirmationRef.current("No");
         return;
       }
@@ -510,17 +537,17 @@ export default function ServiceForm() {
         body: JSON.stringify({
           field: curQ.id,
           question: qLabel,
-          response: transcript,
+          response: spokenText,
           language: curLang
         })
       });
 
       const parsedData = await res.json();
-      const finalVal = parsedData.value || transcript;
+      const finalVal = cleanSpokenValue(parsedData.value || spokenText);
       askForConfirmationRef.current(finalVal);
     } catch (err) {
       console.warn("Using transcript directly:", err);
-      askForConfirmationRef.current(transcript);
+      askForConfirmationRef.current(spokenText);
     }
   }, []);
 
@@ -643,6 +670,8 @@ export default function ServiceForm() {
 
   // Submit Application
   const submitFinalApplication = useCallback(async () => {
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
     cancelSpeech();
     stopListening();
 
@@ -663,14 +692,18 @@ export default function ServiceForm() {
     const curService = serviceRef.current;
 
     try {
+      if (!curAppId) {
+        throw new Error("Application is not initialized.");
+      }
       const response = await fetch(`${API_BASE_URL}/api/applications/${curAppId}/submit`, {
         method: "POST",
         headers: {
+          "Content-Type": "application/json",
           Authorization: `Bearer ${curToken}`
         }
       });
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
 
       if (response.ok) {
         sessionStorage.removeItem(`active-app-${serviceId}`);
@@ -687,6 +720,7 @@ export default function ServiceForm() {
         setFieldError(errorMsg);
         setVoiceMode("idle");
         speakText(errorMsg, curLang);
+        isSubmittingRef.current = false;
       }
     } catch (err) {
       console.error("Submission error:", err);
@@ -694,6 +728,7 @@ export default function ServiceForm() {
       setFieldError(errorMsg);
       setVoiceMode("idle");
       speakText(errorMsg, curLang);
+      isSubmittingRef.current = false;
     }
   }, [serviceId, navigate, stopListening]);
 
@@ -705,7 +740,7 @@ export default function ServiceForm() {
     const curQ = questionsRef.current[curIdx];
     if (!curQ) return;
 
-    const valClean = (confirmedVal || "").trim();
+    const valClean = cleanSpokenValue(confirmedVal);
     const updatedAnswers = {
       ...answersRef.current,
       [curQ.id]: valClean
@@ -720,18 +755,16 @@ export default function ServiceForm() {
     const curAppId = applicationIdRef.current;
     const curToken = tokenRef.current;
     if (curAppId && curToken) {
-      try {
-        await fetch(`${API_BASE_URL}/api/applications/${curAppId}`, {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${curToken}`
-          },
-          body: JSON.stringify({ answers: { [curQ.id]: valClean } })
-        });
-      } catch (err) {
+      fetch(`${API_BASE_URL}/api/applications/${curAppId}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${curToken}`
+        },
+        body: JSON.stringify({ answers: { [curQ.id]: valClean } })
+      }).catch((err) => {
         console.error("Error saving updated answers:", err);
-      }
+      });
     }
 
     const nextIndex = curIdx + 1;
@@ -764,13 +797,56 @@ export default function ServiceForm() {
   }, [loading, service]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Manual Form Submission / Next Handlers
-  const handleManualNext = (e) => {
+  const handleManualNext = async (e) => {
     e.preventDefault();
     if (currentQuestion?.required && (!currentValue || currentValue.trim() === "")) {
       setFieldError(`"${labelText}" is required.`);
       return;
     }
-    handleAffirmativeAnswer(currentValue);
+
+    const curIdx = currentFieldIndexRef.current;
+    const curQ = questionsRef.current[curIdx];
+    const valClean = cleanSpokenValue(currentValue);
+
+    if (!curQ) return;
+
+    if (curIdx === questionsRef.current.length - 1) {
+      const updatedAnswers = {
+        ...answersRef.current,
+        [curQ.id]: valClean
+      };
+      answersRef.current = updatedAnswers;
+      setAnswers(updatedAnswers);
+
+      const curAppId = applicationIdRef.current;
+      const curToken = tokenRef.current;
+      if (curAppId && curToken) {
+        try {
+          const saveResponse = await fetch(`${API_BASE_URL}/api/applications/${curAppId}`, {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${curToken}`
+            },
+            body: JSON.stringify({ answers: { [curQ.id]: valClean } })
+          });
+          if (!saveResponse.ok) {
+            const saveData = await saveResponse.json().catch(() => ({}));
+            throw new Error(saveData.error || "Could not save the final answer.");
+          }
+        } catch (err) {
+          console.error("Error saving final answer:", err);
+          setFieldError(err.message || "Could not save the final answer.");
+          setVoiceMode("idle");
+          return;
+        }
+      }
+
+      await submitFinalApplicationRef.current();
+      return;
+    }
+
+    await handleAffirmativeAnswer(cleanSpokenValue(currentValue));
   };
 
   const handleBack = () => {

@@ -52,6 +52,49 @@ const generateWithFallback = async (prompt, generationConfig = {}) => {
 };
 
 /**
+ * Transcribes recorded browser audio and returns the clean speech text.
+ * Uses Gemini audio understanding with model fallback.
+ */
+const transcribeAudio = async (base64Data, mimeType = "audio/webm", language = "en") => {
+  if (!process.env.GEMINI_API_KEY) {
+    throw new Error("GEMINI_API_KEY is not configured.");
+  }
+  if (!base64Data) {
+    throw new Error("Audio data is required.");
+  }
+
+  const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+  const localeNames = { en: "English", hi: "Hindi", kn: "Kannada" };
+  const languageName = localeNames[language] || "English";
+  let lastError = null;
+
+  for (const modelName of CANDIDATE_MODELS) {
+    try {
+      const model = genAI.getGenerativeModel({ model: modelName });
+      const prompt = `Transcribe this ${languageName} voice recording exactly. Return only the spoken words. If no intelligible speech is present, return an empty string.`;
+      const result = await withTimeout(
+        model.generateContent({
+          contents: [{
+            role: "user",
+            parts: [
+              { inlineData: { mimeType, data: base64Data } },
+              { text: prompt }
+            ]
+          }]
+        }),
+        12000
+      );
+      return result.response.text().trim();
+    } catch (err) {
+      lastError = err;
+      console.warn(`Gemini audio model ${modelName} notice: ${err.message}. Trying next candidate...`);
+    }
+  }
+
+  throw lastError || new Error("All Gemini audio models failed.");
+};
+
+/**
  * Generates a simplified, accessible explanation for a question in the user's language.
  * @param {string} question - The original question label.
  * @param {string} language - Target language code ('en', 'hi', 'kn').
@@ -573,4 +616,5 @@ module.exports = {
   parseUserResponse,
   parseDocumentText,
   classifyServiceIntent,
+  transcribeAudio,
 };
